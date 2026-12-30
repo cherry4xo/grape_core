@@ -1,41 +1,41 @@
-// Prevents additional console window on Windows in release
-#[cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 pub mod commands;
+pub mod tauri_commands;
+
+/// Commands the frontend can invoke.
+pub use tauri_commands::*;
 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
-            commands::get_peer_id,
-            commands::get_contacts,
-            commands::get_chat_peers,
-            commands::add_contact,
-            commands::remove_contact,
-            commands::rename_contact,
-            commands::get_messages,
-            commands::send_message,
-            commands::dial_peer,
-            commands::search_messages,
-            commands::subscribe_channel,
-            commands::unsubscribe_channel,
-            commands::publish_to_channel,
-            commands::list_channels,
-            commands::get_dht_stats,
-            commands::trigger_bootstrap,
-            commands::find_peer,
-            commands::auth_has_seed,
-            commands::auth_is_encrypted,
-            commands::auth_generate_mnemonic,
-            commands::auth_validate_mnemonic,
-            commands::auth_save_seed,
-            commands::auth_load_seed,
-            commands::auth_unlock,
-            commands::send_file,
-            commands::get_file_transfers,
-            commands::open_file,
-            commands::send_call_signal,
+            get_peer_id,
+            get_network_status,
+            commands::frontend_log,
+            get_contacts,
+            get_chat_peers,
+            add_contact,
+            rename_contact,
+            remove_contact,
+            get_messages,
+            search_messages,
+            send_message,
+            mark_read,
+            send_file,
+            get_file_transfers,
+            open_file,
+            send_call_signal,
+            dial_peer,
+            find_peer,
+            subscribe_channel,
+            unsubscribe_channel,
+            publish_to_channel,
+            auth_has_seed,
+            auth_is_encrypted,
+            auth_generate_mnemonic,
+            auth_validate_mnemonic,
+            auth_save_seed,
+            auth_load_seed,
+            auth_unlock,
         ])
         .setup(|app| {
             commands::setup(app)?;

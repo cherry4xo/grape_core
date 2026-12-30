@@ -1,12 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CallChatMessage, CallState } from '../types';
 
-function cslog(msg: string, data?: unknown) {
-  const ts = new Date().toISOString().slice(11, 23);
-  if (data !== undefined) console.log(`${ts} [CallScreen] ${msg}`, data);
-  else console.log(`${ts} [CallScreen] ${msg}`);
-}
-
 interface CallScreenProps {
   callState: CallState;
   remoteVideoRef: React.RefObject<HTMLVideoElement>;

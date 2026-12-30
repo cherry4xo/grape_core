@@ -1,8 +1,9 @@
 pub mod auth;
+pub mod cli;
+pub mod crypto;
 pub mod identity;
 pub mod network;
-pub mod cli;
+pub mod node;
+pub mod paths;
 pub mod protocol;
-pub mod crypto;
 pub mod storage;
-pub mod tauri_commands;

@@ -1,0 +1,5 @@
+# Read by `tauri dev`: changes to matching paths do not restart the application.
+# Runtime data and build output are written while the app runs and must not trigger a rebuild.
+.videocalls/
+ui/dist/
+**/gen/schemas/

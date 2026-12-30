@@ -12,7 +12,8 @@ export interface Message {
   content: string;
   timestamp: number;
   is_outgoing: boolean;
-  delivery_status: 'sent' | 'delivered' | 'queued';
+  /** `delivered` = stored on the other device, `read` = the other person saw it. */
+  delivery_status: 'queued' | 'dht_pending' | 'sent' | 'delivered' | 'read';
   file_transfer_id?: string;
 }
 
@@ -59,4 +60,21 @@ export interface CallState {
   isSharingScreen: boolean;
   startTime: number | null;
   offerSdp?: string;
+}
+
+/** How this device is attached to the network; field names come from the Rust side. */
+export interface NetworkStatus {
+    has_bootstrap_nodes: boolean;
+    dht_ready: boolean;
+    relay_reserved: boolean;
+}
+
+/** The outcome of looking a peer up in the DHT. */
+export interface PeerAddressFoundEvent {
+    peer_id: string;
+    addresses: string[];
+}
+
+export interface PeerAddressNotFoundEvent {
+    peer_id: string;
 }
