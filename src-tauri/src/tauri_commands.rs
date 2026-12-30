@@ -7,6 +7,7 @@ use libp2p::{Multiaddr, PeerId};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::State;
+use tauri_plugin_dialog::DialogExt;
 use tokio::sync::{mpsc, oneshot, Mutex};
 use tracing::info;
 use videocalls::auth::AuthManager;
@@ -187,6 +188,21 @@ pub async fn get_network_status(state: State<'_, AppState>) -> Result<NetworkSta
         .lock()
         .map(|status| *status)
         .map_err(|e| e.to_string())
+}
+
+/// Lets the user choose one file to send; `None` when the dialog is cancelled. The dialog
+/// opens on the Rust side: the frontend needs no package and no permission of its own for it.
+#[tauri::command]
+pub async fn pick_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let dialog = app.dialog().clone();
+    // The blocking dialog waits for the main thread, which must stay free to draw it.
+    run_blocking(move || {
+        Ok(dialog
+            .file()
+            .blocking_pick_file()
+            .map(|path| path.to_string()))
+    })
+    .await
 }
 
 #[tauri::command]

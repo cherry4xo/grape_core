@@ -10,6 +10,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_peer_id,
             get_network_status,
+            pick_file,
             commands::frontend_log,
             get_contacts,
             get_chat_peers,

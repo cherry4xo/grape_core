@@ -74,6 +74,11 @@ export const api = {
     return invoke('find_peer', { peerId });
   },
 
+  /** Asks the user to choose a file; resolves with its path, or null when cancelled. */
+  async pickFile(): Promise<string | null> {
+    return invoke('pick_file');
+  },
+
   async sendFile(peerId: string, filePath: string, caption: string = ''): Promise<void> {
     return invoke('send_file', { peerId, filePath, caption });
   },
