@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 import { api } from '../api';
-import type { Contact } from '../types';
+import type { Contact, PeerAddressFoundEvent, PeerAddressNotFoundEvent } from '../types';
 
 interface ContactListProps {
   onSelectContact: (contact: Contact) => void;
@@ -19,14 +20,41 @@ export function ContactList({ onSelectContact, selectedContact, refreshTrigger }
   const [searchQuery, setSearchQuery] = useState('');
   const [dhtSearchId, setDhtSearchId] = useState('');
   const [dhtSearching, setDhtSearching] = useState(false);
+  const [dhtSearchResult, setDhtSearchResult] = useState<string | null>(null);
+  // The search in progress, readable by listeners that were subscribed before it started.
+  const dhtSearchRef = useRef('');
   const [editingPeerId, setEditingPeerId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const [onlinePeers, setOnlinePeers] = useState<Set<string>>(new Set());
   const editInputRef = useRef<HTMLInputElement>(null);
 
+  // Subscribed before anything is loaded: an event that fires between loading and subscribing
+  // would be missed, and the list would stay stale until the next one.
+  const subscriptions = useRef<Promise<UnlistenFn[]> | null>(null);
   useEffect(() => {
-    loadContacts();
+    subscriptions.current = Promise.all([
+      listen('peer-discovered', () => loadContacts()),
+      listen('listen-addr-added', () => loadContacts()),
+      // The search ends with what the DHT knows, so that it never hangs silently.
+      listen<PeerAddressFoundEvent>('peer-address-found', (event) => reportSearch(event.payload, true)),
+      listen<PeerAddressNotFoundEvent>('peer-address-not-found', (event) => reportSearch(event.payload, false)),
+    ]);
+    return () => {
+      void subscriptions.current?.then((unlisteners) => unlisteners.forEach((unlisten) => unlisten()));
+    };
+  }, []);
+
+  useEffect(() => {
+    void subscriptions.current?.then(() => loadContacts());
   }, [refreshTrigger]);
+
+  function reportSearch(peer: { peer_id: string }, found: boolean) {
+    if (peer.peer_id !== dhtSearchRef.current.trim()) return;
+    setDhtSearching(false);
+    setDhtSearchResult(found
+      ? 'Found in the DHT, connecting…'
+      : 'Not in the DHT: the peer is offline, or has not been online lately.');
+  }
 
   async function loadContacts() {
     try {
@@ -56,13 +84,11 @@ export function ContactList({ onSelectContact, selectedContact, refreshTrigger }
     e.preventDefault();
     if (!dhtSearchId.trim()) return;
     setDhtSearching(true);
+    setDhtSearchResult(null);
+    dhtSearchRef.current = dhtSearchId;
     try {
       await api.findPeer(dhtSearchId.trim());
-      // Result comes via peer-discovered event — contacts will refresh
-      setTimeout(() => {
-        loadContacts();
-        setDhtSearching(false);
-      }, 3000);
+      // The outcome arrives as peer-address-found or peer-address-not-found.
     } catch (error) {
       alert('DHT search failed: ' + error);
       setDhtSearching(false);
@@ -92,22 +118,6 @@ export function ContactList({ onSelectContact, selectedContact, refreshTrigger }
     if (e.key === 'Enter') { e.preventDefault(); commitRename(peerId); }
     if (e.key === 'Escape') { setEditingPeerId(null); }
   }
-
-  // Listen for peer-discovered to refresh after DHT search
-  useEffect(() => {
-    const unlisten = listen('peer-discovered', () => {
-      loadContacts();
-    });
-    return () => { unlisten.then(fn => fn()); };
-  }, []);
-
-  // Reload once network/AppState is ready (in case initial load happened before AppState registered)
-  useEffect(() => {
-    const unlisten = listen('listen-addr-added', () => {
-      loadContacts();
-    });
-    return () => { unlisten.then(fn => fn()); };
-  }, []);
 
   // Track online peers
   useEffect(() => {
@@ -265,6 +275,7 @@ export function ContactList({ onSelectContact, selectedContact, refreshTrigger }
           <button type="submit" disabled={dhtSearching} style={{ marginTop: '6px', width: '100%' }}>
             {dhtSearching ? 'Searching...' : 'Search DHT'}
           </button>
+          {dhtSearchResult && <div className="dht-search-result" role="status">{dhtSearchResult}</div>}
         </form>
       </div>
     </div>

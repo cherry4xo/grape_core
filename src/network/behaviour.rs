@@ -1,17 +1,18 @@
-use libp2p::{
-    gossipsub, kad, mdns, ping, request_response, autonat, identify,
-    swarm::NetworkBehaviour,
-    PeerId,
-};
-use anyhow::Result;
-use crate::protocol::{self, MessageCodec};
 use crate::network::kad_store::PersistentStore;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use crate::protocol::{self, MessageCodec};
+use anyhow::Result;
+use libp2p::{
+    PeerId, StreamProtocol, autonat, dcutr, gossipsub, identify, kad, mdns, ping, relay,
+    request_response, swarm::NetworkBehaviour,
+};
 use std::time::Duration;
 
 #[derive(NetworkBehaviour)]
 pub struct MyBehaviour {
+    /// Paired with the relay client transport: reservations and circuits.
+    pub relay: relay::client::Behaviour,
+    /// Replaces a relayed connection with a direct one when the network allows it.
+    pub dcutr: dcutr::Behaviour,
     pub ping: ping::Behaviour,
     pub mdns: mdns::tokio::Behaviour,
     pub request_response: request_response::Behaviour<MessageCodec>,
@@ -25,27 +26,25 @@ impl MyBehaviour {
     pub fn new(
         peer_id: PeerId,
         keypair: &libp2p::identity::Keypair,
+        kad_store_dir: std::path::PathBuf,
+        relay_client: relay::client::Behaviour,
     ) -> Result<Self> {
-        let storage_path = std::env::var("VIDEOCALLS_STORAGE_PATH")
-            .unwrap_or_else(|_| ".videocalls/storage".to_string());
-        let kad_store_path = std::path::PathBuf::from(storage_path).join("kad_store");
-
-        let _ = std::fs::create_dir_all(&kad_store_path);
-
-        let store = PersistentStore::new(kad_store_path, peer_id)
+        std::fs::create_dir_all(&kad_store_dir)?;
+        let store = PersistentStore::new(kad_store_dir, peer_id)
             .map_err(|e| anyhow::anyhow!("Failed to create persistent kad store: {}", e))?;
-        let mut kademlia = kad::Behaviour::new(peer_id, store);
+        // A protocol name of our own: this DHT is shared with other instances of this
+        // application only, not with the public IPFS network.
+        let kad_config = kad::Config::new(StreamProtocol::new(super::KAD_PROTOCOL_NAME));
+        let mut kademlia = kad::Behaviour::with_config(peer_id, store, kad_config);
 
         kademlia.set_mode(Some(kad::Mode::Server));
 
+        // The default message id is derived from the (signed) sender and sequence number.
+        // A plain hash of the payload would merge identical messages from different authors
+        // and let a peer forge collisions to suppress messages.
         let gossipsub_config = gossipsub::ConfigBuilder::default()
             .heartbeat_interval(Duration::from_secs(10))
             .validation_mode(gossipsub::ValidationMode::Strict)
-            .message_id_fn(|message: &gossipsub::Message| {
-                let mut hasher = DefaultHasher::new();
-                message.data.hash(&mut hasher);
-                gossipsub::MessageId::from(hasher.finish().to_string())
-            })
             .build()
             .map_err(|e| anyhow::anyhow!("Gossipsub config error: {}", e))?;
 
@@ -68,20 +67,16 @@ impl MyBehaviour {
         );
 
         let identify = identify::Behaviour::new(
-            identify::Config::new(
-                "/videocalls/1.0.0".to_string(),
-                keypair.public(),
-            )
-            .with_push_listen_addr_updates(true)
-            .with_interval(Duration::from_secs(5 * 60))
+            identify::Config::new(super::PROTOCOL_VERSION.to_string(), keypair.public())
+                .with_push_listen_addr_updates(true)
+                .with_interval(Duration::from_secs(5 * 60)),
         );
 
         Ok(Self {
+            relay: relay_client,
+            dcutr: dcutr::Behaviour::new(peer_id),
             ping: ping::Behaviour::new(ping::Config::new()),
-            mdns: mdns::tokio::Behaviour::new(
-                mdns::Config::default(),
-                peer_id
-            )?,
+            mdns: mdns::tokio::Behaviour::new(mdns::Config::default(), peer_id)?,
             request_response: protocol::create_behaviour(),
             kademlia,
             gossipsub,
@@ -99,9 +94,7 @@ impl MyBehaviour {
 
     pub fn unsubscribe(&mut self, topic: &str) -> Result<bool> {
         let topic = gossipsub::IdentTopic::new(topic);
-        Ok(
-            self.gossipsub.unsubscribe(&topic)
-        )
+        Ok(self.gossipsub.unsubscribe(&topic))
     }
 
     pub fn publish(&mut self, topic: &str, data: Vec<u8>) -> Result<gossipsub::MessageId> {
@@ -112,10 +105,7 @@ impl MyBehaviour {
     }
 
     pub fn subscriptions(&self) -> Vec<String> {
-        self.gossipsub
-            .topics()
-            .map(|t| t.to_string())
-            .collect()
+        self.gossipsub.topics().map(|t| t.to_string()).collect()
     }
 
     pub fn add_bootstrap_peer(&mut self, peer_id: PeerId, addr: libp2p::Multiaddr) {
@@ -126,9 +116,5 @@ impl MyBehaviour {
         self.kademlia
             .bootstrap()
             .map_err(|e| anyhow::anyhow!("Bootstrap failed: {:?}", e))
-    }
-
-    pub fn get_closest_peers(&mut self, peer_id: PeerId) -> kad::QueryId {
-        self.kademlia.get_closest_peers(peer_id)
     }
 }

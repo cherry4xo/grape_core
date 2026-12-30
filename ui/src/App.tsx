@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useNetworkEvents } from './hooks/useNetworkEvents';
+import { describeNetwork, useNetworkStatus } from './hooks/useNetworkStatus';
 import { ContactList } from './components/ContactList';
 import { ChatArea } from './components/ChatArea';
 import { AuthScreen } from './components/AuthScreen';
@@ -16,12 +17,15 @@ function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [peerId, setPeerId] = useState<string>('');
+  const [idCopied, setIdCopied] = useState(false);
+  const networkStatus = useNetworkStatus();
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
   const [showAddContactModal, setShowAddContactModal] = useState(false);
   const [newContactPeerId, setNewContactPeerId] = useState('');
   const [newContactName, setNewContactName] = useState('');
   const [contactsRefreshTrigger, setContactsRefreshTrigger] = useState(0);
   const [needsPassword, setNeedsPassword] = useState(false);
+  const refreshContacts = useCallback(() => setContactsRefreshTrigger(prev => prev + 1), []);
 
   const {
     callState, remoteVideoRef, localVideoRef,
@@ -79,14 +83,11 @@ function App() {
 
   // Real-time event listeners
   useNetworkEvents({
-    onPeerConnected: () => {
-      console.log('Peer connected, refreshing contacts');
-      setContactsRefreshTrigger(prev => prev + 1);
-    },
-    onPeerDisconnected: () => {
-      console.log('Peer disconnected, refreshing contacts');
-      setContactsRefreshTrigger(prev => prev + 1);
-    },
+    onPeerConnected: refreshContacts,
+    onPeerDisconnected: refreshContacts,
+    // The conversation list is ordered by the latest message, and a new one may start
+    // with a peer that is not in the list yet.
+    onConversationChanged: refreshContacts,
   });
 
   async function loadPeerId() {
@@ -100,6 +101,16 @@ function App() {
       }
     }
     console.error('Failed to get peer ID after retries');
+  }
+
+  async function copyOwnId() {
+    try {
+      await navigator.clipboard.writeText(peerId);
+      setIdCopied(true);
+      setTimeout(() => setIdCopied(false), 2000);
+    } catch (error) {
+      console.error('Failed to copy the ID:', error);
+    }
   }
 
   async function handleAddContact(e: React.FormEvent) {
@@ -146,9 +157,21 @@ function App() {
       <div className="sidebar">
         <div className="header">
           <h1>VideoCalls</h1>
-          <div className="peer-id">
-            Your ID: {peerId.slice(0, 8)}...{peerId.slice(-8)}
+          <div className="own-id">
+            <span className="peer-id" title={peerId}>Your ID: {peerId.slice(0, 8)}...{peerId.slice(-8)}</span>
+            <button className="copy-id" onClick={copyOwnId} title="Copy your full ID" aria-label="Copy your ID">
+              {idCopied ? 'Copied' : 'Copy'}
+            </button>
           </div>
+          {networkStatus && (() => {
+            const network = describeNetwork(networkStatus);
+            return (
+              <div className={`network-status network-status--${network.tone}`} role="status">
+                <span className="network-status-dot" />
+                {network.text}
+              </div>
+            );
+          })()}
           <button
             onClick={() => setShowAddContactModal(true)}
             style={{ marginTop: '12px', width: '100%' }}

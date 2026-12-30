@@ -1,10 +1,15 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { Contact, Message, FileTransfer } from '../types';
+import type { Contact, Message, FileTransfer, NetworkStatus } from '../types';
 
 export const api = {
   // Peer ID
   async getPeerId(): Promise<string> {
     return invoke('get_peer_id');
+  },
+
+  /** How this device is attached to the network right now; changes come as `network-status` events. */
+  async getNetworkStatus(): Promise<NetworkStatus> {
+    return invoke('get_network_status');
   },
 
   // Contacts
@@ -37,6 +42,11 @@ export const api = {
     return invoke('send_message', { peerId, message });
   },
 
+  /** The conversation is open: its messages have been read. Reports nothing if that is already known. */
+  async markRead(peerId: string): Promise<void> {
+    return invoke('mark_read', { peerId });
+  },
+
   async searchMessages(query: string, limit?: number): Promise<Message[]> {
     return invoke('search_messages', { query, limit });
   },
@@ -59,19 +69,7 @@ export const api = {
     return invoke('publish_to_channel', { topic, message });
   },
 
-  async listChannels(): Promise<void> {
-    return invoke('list_channels');
-  },
-
   // DHT
-  async getDhtStats(): Promise<void> {
-    return invoke('get_dht_stats');
-  },
-
-  async triggerBootstrap(): Promise<void> {
-    return invoke('trigger_bootstrap');
-  },
-
   async findPeer(peerId: string): Promise<void> {
     return invoke('find_peer', { peerId });
   },

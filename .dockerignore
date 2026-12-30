@@ -1,0 +1,13 @@
+# Build context of the node image (deploy/node.Dockerfile): only the Rust sources are needed.
+.git
+target
+src-tauri/target
+src-tauri/gen
+src-tauri/icons
+ui
+examples
+docs
+plans
+.videocalls
+node_modules
+deploy/data

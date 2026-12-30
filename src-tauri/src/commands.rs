@@ -1,169 +1,144 @@
-use std::path::PathBuf;
+//! Desktop shell: decides which identity to run with, starts the network and forwards its events
+//! to the frontend.
+
+use crate::tauri_commands::{AppState, PendingAuth};
 use std::sync::Arc;
-use tauri::{App, Manager, Emitter};
-use tokio::sync::{oneshot, Mutex};
+use tauri::{App, Emitter, Manager};
+use tokio::sync::{broadcast, oneshot, Mutex};
+use tracing::{error, info, warn};
+use videocalls::paths;
 use videocalls::{identity, network, storage};
+
+/// How the network gets its identity at startup.
+enum IdentitySource {
+    /// A seed file readable without a password.
+    Ready(Box<identity::Identity>),
+    /// The user still has to create a seed or enter a password; the network starts once they do.
+    Locked(oneshot::Receiver<identity::Identity>),
+}
 
 pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
-        .with_env_filter("info,libp2p=debug")
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,libp2p=info".into()),
+        )
         .init();
 
-    let identity_path = PathBuf::from(
-        std::env::var("VIDEOCALLS_IDENTITY_PATH")
-            .unwrap_or_else(|_| ".videocalls/identity.key".to_string())
-    );
+    let paths = data_directory(app)?;
+    info!("📦 Data directory: {}", paths.base_dir().display());
+    // The auth commands run before the network is up and read the seed from here.
+    app.manage(paths.clone());
 
-    let seed_path = PathBuf::from(
-        std::env::var("VIDEOCALLS_STORAGE_PATH")
-            .unwrap_or_else(|_| ".videocalls".to_string())
-    ).join("seed.enc");
-
-    let storage_path = PathBuf::from(
-        std::env::var("VIDEOCALLS_STORAGE_PATH")
-            .unwrap_or_else(|_| ".videocalls/storage".to_string())
-    );
-
-    let storage = Arc::new(storage::Storage::new(&storage_path)?);
-    tracing::info!("📦 Storage initialized at {:?}", storage_path);
-
-    let (unlock_tx, unlock_rx) = oneshot::channel::<videocalls::tauri_commands::LibP2pKeypair>();
-    app.manage(videocalls::tauri_commands::PendingAuth {
+    let (unlock_tx, unlock_rx) = oneshot::channel::<identity::Identity>();
+    app.manage(PendingAuth {
         unlock_tx: Arc::new(Mutex::new(Some(unlock_tx))),
     });
 
-    let app_handle = app.handle().clone();
-
-    enum IdentityResolution {
-        Ready(identity::Identity),
-        NeedsPassword(oneshot::Receiver<videocalls::tauri_commands::LibP2pKeypair>),
-    }
-
-    let resolution = if seed_path.exists() {
-        match videocalls::auth::AuthManager::load(&seed_path, None) {
-            Ok(auth) => match auth.derive_keypair() {
-                Ok(kp) => IdentityResolution::Ready(identity::Identity::from_keypair(kp)),
-                Err(_) => IdentityResolution::Ready(identity::Identity::load_or_generate(&identity_path)?),
-            },
-            Err(_) => IdentityResolution::NeedsPassword(unlock_rx),
-        }
-    } else {
-        IdentityResolution::Ready(identity::Identity::load_or_generate(&identity_path)?)
+    // Without a usable seed there is nothing to run the network with. The network then waits for
+    // the user: a first-run identity is the seed they create, never a throwaway key.
+    let source = match identity::Identity::from_seed_file(&paths.seed_path()) {
+        Some(identity) => IdentitySource::Ready(Box::new(identity)),
+        None => IdentitySource::Locked(unlock_rx),
     };
 
+    let storage = Arc::new(storage::Storage::new(&paths.db_dir())?);
+    let config = network::NetworkConfig::new(&paths);
+    let app_handle = app.handle().clone();
+
     tauri::async_runtime::spawn(async move {
-        let identity = match resolution {
-            IdentityResolution::Ready(id) => id,
-            IdentityResolution::NeedsPassword(rx) => {
+        let identity = match source {
+            IdentitySource::Ready(identity) => *identity,
+            IdentitySource::Locked(receiver) => {
+                info!("🔒 Waiting for the seed to be created or unlocked");
                 let _ = app_handle.emit("auth-needs-password", ());
-                tracing::info!("🔒 Waiting for password...");
-                match rx.await {
-                    Ok(kp) => identity::Identity::from_keypair(kp),
-                    Err(_) => { eprintln!("Unlock channel closed"); return; }
+                match receiver.await {
+                    Ok(identity) => identity,
+                    Err(_) => return,
                 }
             }
         };
-
-        let peer_id = identity.peer_id().to_string();
-        tracing::info!("PeerId: {}", peer_id);
-
-        let mut net = match network::P2PNetwork::new(&identity, storage.clone()) {
-            Ok(n) => n,
-            Err(e) => { eprintln!("Failed to create P2P network: {:?}", e); return; }
-        };
-        if let Err(e) = net.listen("/ip4/0.0.0.0/tcp/0") {
-            eprintln!("Failed to listen: {:?}", e); return;
-        }
-
-        let command_tx = net.command_sender();
-        let event_rx = net.event_receiver();
-
-        app_handle.manage(AppState {
-            command_tx,
-            event_rx: Arc::new(tokio::sync::Mutex::new(event_rx.resubscribe())),
-            storage,
-            peer_id,
-        });
-
-        let mut listener = event_rx.resubscribe();
-        let emitter = app_handle.clone();
-        tauri::async_runtime::spawn(async move {
-            while let Ok(event) = listener.recv().await {
-                match &event {
-                    network::NetworkEvent::PeerConnected { peer_id } => {
-                        let _ = emitter.emit("peer-connected", serde_json::json!({"peer_id": peer_id.to_string()}));
-                    }
-                    network::NetworkEvent::PeerDisconnected { peer_id } => {
-                        let _ = emitter.emit("peer-disconnected", serde_json::json!({"peer_id": peer_id.to_string()}));
-                    }
-                    network::NetworkEvent::MessageReceived { peer_id, message } => {
-                        let _ = emitter.emit("message-received", serde_json::json!({"peer_id": peer_id.to_string(), "message": message}));
-                    }
-                    network::NetworkEvent::ChannelMessage { topic, peer_id, message } => {
-                        let _ = emitter.emit("channel-message", serde_json::json!({"topic": topic, "peer_id": peer_id.to_string(), "message": message}));
-                    }
-                    network::NetworkEvent::PeerDiscovered { peer_id, address } => {
-                        let _ = emitter.emit("peer-discovered", serde_json::json!({"peer_id": peer_id.to_string(), "address": address.to_string()}));
-                    }
-                    network::NetworkEvent::ListenAddrAdded { address } => {
-                        let _ = emitter.emit("listen-addr-added", serde_json::json!({"address": address.to_string()}));
-                    }
-                    network::NetworkEvent::MessageDelivered { peer_id, message_id } => {
-                        let _ = emitter.emit("message-delivered", serde_json::json!({
-                            "peer_id": peer_id.to_string(),
-                            "message_id": message_id
-                        }));
-                    }
-                    network::NetworkEvent::FileReceived { peer_id, transfer_id, message_id, file_name, file_path, size, mime_type, caption } => {
-                        let _ = emitter.emit("file-received", serde_json::json!({
-                            "peer_id": peer_id.to_string(),
-                            "transfer_id": transfer_id,
-                            "message_id": message_id,
-                            "file_name": file_name,
-                            "file_path": file_path,
-                            "size": size,
-                            "mime_type": mime_type,
-                            "caption": caption,
-                        }));
-                    }
-                    network::NetworkEvent::FileTransferProgress { peer_id, transfer_id, chunks_done, total_chunks } => {
-                        let _ = emitter.emit("file-transfer-progress", serde_json::json!({
-                            "peer_id": peer_id.to_string(),
-                            "transfer_id": transfer_id,
-                            "chunks_done": chunks_done,
-                            "total_chunks": total_chunks,
-                        }));
-                    }
-                    network::NetworkEvent::FileTransferFailed { peer_id, transfer_id, reason } => {
-                        let _ = emitter.emit("file-transfer-failed", serde_json::json!({
-                            "peer_id": peer_id.to_string(),
-                            "transfer_id": transfer_id,
-                            "reason": reason,
-                        }));
-                    }
-                    network::NetworkEvent::FileTransferCompleted { peer_id, transfer_id } => {
-                        let _ = emitter.emit("file-transfer-completed", serde_json::json!({
-                            "peer_id": peer_id.to_string(),
-                            "transfer_id": transfer_id,
-                        }));
-                    }
-                    network::NetworkEvent::CallSignalReceived { peer_id, call_id, signal_json } => {
-                        let _ = emitter.emit("call-signal", serde_json::json!({
-                            "peer_id": peer_id.to_string(),
-                            "call_id": call_id,
-                            "signal_json": signal_json,
-                        }));
-                    }
-                }
-            }
-        });
-
-        if let Err(e) = net.run().await {
-            eprintln!("Network error: {:?}", e);
-        }
+        start_network(app_handle, identity, storage, config, paths).await;
     });
 
     Ok(())
 }
 
-pub use videocalls::tauri_commands::*;
+/// Data lives outside the source tree for every build: `tauri dev` watches that tree and restarts
+/// the app on every file written under it, so a database there restarts the app in a loop.
+/// Development data is kept apart from the installed app's data.
+fn data_directory(app: &App) -> Result<paths::Paths, Box<dyn std::error::Error>> {
+    let system_dir = app.path().app_data_dir()?;
+    let base_dir = if cfg!(debug_assertions) {
+        system_dir.join("dev")
+    } else {
+        system_dir
+    };
+    Ok(paths::Paths::installed(base_dir))
+}
+
+async fn start_network(
+    app_handle: tauri::AppHandle,
+    identity: identity::Identity,
+    storage: Arc<storage::Storage>,
+    config: network::NetworkConfig,
+    paths: paths::Paths,
+) {
+    info!("PeerId: {}", identity.peer_id());
+
+    let mut net = match network::P2PNetwork::new(&identity, storage.clone(), config) {
+        Ok(net) => net,
+        Err(e) => {
+            error!("Failed to create the P2P network: {e:#}");
+            return;
+        }
+    };
+    if let Err(e) = net.listen("/ip4/0.0.0.0/tcp/0") {
+        error!("Failed to listen: {e:#}");
+        return;
+    }
+
+    let command_tx = net.command_sender();
+    let mut listener = net.event_receiver();
+    app_handle.manage(AppState {
+        command_tx,
+        storage,
+        peer_id: identity.peer_id().to_string(),
+        network_status: net.network_status(),
+        downloads_dir: paths.downloads_dir(),
+    });
+
+    let emitter = app_handle;
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match listener.recv().await {
+                Ok(event) => {
+                    let _ = emitter.emit(event.name(), &event);
+                }
+                // The frontend fell behind and missed a few events; the ones after still matter.
+                Err(broadcast::error::RecvError::Lagged(dropped)) => {
+                    warn!("Frontend fell behind by {dropped} network event(s)");
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    if let Err(e) = net.run().await {
+        error!("Network stopped with an error: {e:#}");
+    }
+}
+
+/// Prints a line of the frontend console in the application log, so that call diagnostics
+/// (the `[WebRTC]` lines) end up in the terminal next to the network log. Debug builds only.
+#[tauri::command]
+pub fn frontend_log(level: String, message: String) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    match level.as_str() {
+        "error" => error!("[webview] {message}"),
+        "warn" => warn!("[webview] {message}"),
+        _ => info!("[webview] {message}"),
+    }
+}

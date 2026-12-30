@@ -1,0 +1,30 @@
+# videocalls-node on a server with a public address.
+#
+#   echo NODE_PUBLIC_ADDR=/dns4/node.example.com/tcp/443 > .env    # how clients reach this server
+#   cd deploy && docker compose up -d --build
+#
+# Then take the node's address from the log and put it into VIDEOCALLS_BOOTSTRAP on the
+# clients (see README.md).
+
+services:
+  node:
+    build:
+      context: ..
+      dockerfile: deploy/node.Dockerfile
+    image: videocalls-node
+    restart: unless-stopped
+    # Inside the container the node has a private address. The relay tells its clients to
+    # connect through NODE_PUBLIC_ADDR, so without it relaying cannot work.
+    environment:
+      NODE_PUBLIC_ADDR: ${NODE_PUBLIC_ADDR:?set NODE_PUBLIC_ADDR to the public multiaddr of this server, e.g. /dns4/node.example.com/tcp/443}
+    ports:
+      - "443:443" # TCP
+      - "443:443/udp" # QUIC
+    volumes:
+      - node-data:/data
+    # 443 is a privileged port. The node does not run as root; it gets only the right to bind it.
+    cap_add:
+      - NET_BIND_SERVICE
+
+volumes:
+  node-data:

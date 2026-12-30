@@ -2,6 +2,17 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { api } from '../api';
+import type {
+  FileReceivedEvent,
+  FileTransferCompletedEvent,
+  FileTransferFailedEvent,
+  FileTransferProgressEvent,
+  MailboxMessageIdsEvent,
+  MailboxMessagesReceivedEvent,
+  MessageDeliveredEvent,
+  MessageReceivedEvent,
+  MessagesReadEvent,
+} from '../hooks/useNetworkEvents';
 import type { Contact, Message, FileTransfer, CallType } from '../types';
 
 interface ChatAreaProps {
@@ -18,6 +29,31 @@ function formatBytes(n: number): string {
 function isImage(mimeType: string | null, fileName: string): boolean {
   if (mimeType?.startsWith('image/')) return true;
   return /\.(jpg|jpeg|png|gif|webp|svg|bmp)$/i.test(fileName);
+}
+
+/** What the status of an outgoing item means. "Delivered" is stored on the other device;
+ *  only "Read" says that somebody looked at it. */
+type StatusBadge = { icon: string; label: string };
+
+const MESSAGE_STATUSES: Record<string, StatusBadge> = {
+  queued: { icon: '⏳', label: 'Queued' },
+  dht_pending: { icon: '☁', label: 'Published to the mailbox' },
+  sent: { icon: '✓', label: 'Sent' },
+  delivered: { icon: '✓✓', label: 'Delivered' },
+  read: { icon: '✓✓', label: 'Read' },
+};
+
+const FILE_STATUSES: Record<string, StatusBadge> = {
+  pending: MESSAGE_STATUSES.queued,
+  queued: MESSAGE_STATUSES.queued,
+  in_progress: { icon: '✓', label: 'Sending' },
+  completed: { icon: '✓✓', label: 'Delivered' },
+  failed: { icon: '✗', label: 'Failed' },
+};
+
+function statusBadge(status: string, isFile: boolean): StatusBadge | null {
+  const table = isFile ? FILE_STATUSES : MESSAGE_STATUSES;
+  return Object.prototype.hasOwnProperty.call(table, status) ? table[status] : null;
 }
 
 export function ChatArea({ contact, onStartCall }: ChatAreaProps) {
@@ -55,125 +91,94 @@ export function ChatArea({ contact, onStartCall }: ChatAreaProps) {
   }, [contact.peer_id]);
 
   useEffect(() => {
-    const unlistenMsg = listen<{ peer_id: string; message: string }>(
-      'message-received',
-      (event) => {
-        if (event.payload.peer_id !== contactRef.current.peer_id) return;
+    // Every handler below only concerns the conversation that is currently open.
+    const forThisContact = <T extends { peer_id: string }>(name: string, handler: (payload: T) => void) =>
+      listen<T>(name, (event) => {
+        if (event.payload.peer_id === contactRef.current.peer_id) handler(event.payload);
+      });
+
+    // The stored records are the source of truth for anything that is not a live progress update.
+    const reloadTransfers = () => {
+      api.getFileTransfers(contactRef.current.peer_id).then(setFileTransfers).catch(console.error);
+    };
+    const reloadMessages = () => {
+      api.getMessages(contactRef.current.peer_id).then(setMessages).catch(console.error);
+    };
+
+    const subscriptions = [
+      forThisContact<MessageReceivedEvent>('message-received', ({ peer_id, message_id, message }) => {
         setMessages(prev => [...prev, {
-          id: crypto.randomUUID(),
-          chat_id: event.payload.peer_id,
-          sender: event.payload.peer_id,
-          content: event.payload.message,
+          id: message_id,
+          chat_id: peer_id,
+          sender: peer_id,
+          content: message,
           timestamp: Math.floor(Date.now() / 1000),
           is_outgoing: false,
           delivery_status: 'delivered',
         }]);
-      }
-    );
+      }),
 
-    const unlistenDelivered = listen<{ peer_id: string; message_id: string }>(
-      'message-delivered',
-      (event) => {
-        if (event.payload.peer_id !== contactRef.current.peer_id) return;
+      forThisContact<MessageDeliveredEvent>('message-delivered', ({ message_id }) => {
+        setMessages(prev =>
+          prev.map(m => m.id === message_id ? { ...m, delivery_status: 'delivered' as const } : m)
+        );
+      }),
+
+      forThisContact<FileTransferProgressEvent>('file-transfer-progress', ({ transfer_id, chunks_done, total_chunks }) => {
+        setFileTransfers(prev => prev.map(ft =>
+          ft.id === transfer_id
+            ? { ...ft, chunks_done, total_chunks, status: 'in_progress' as const }
+            : ft
+        ));
+      }),
+
+      forThisContact<FileReceivedEvent>('file-received', () => {
+        reloadTransfers();
+        reloadMessages();
+      }),
+
+      forThisContact<FileTransferFailedEvent>('file-transfer-failed', reloadTransfers),
+      forThisContact<FileTransferCompletedEvent>('file-transfer-completed', reloadTransfers),
+
+      forThisContact<MailboxMessagesReceivedEvent>('mailbox-messages-received', reloadMessages),
+
+      forThisContact<MailboxMessageIdsEvent>('mailbox-published', ({ message_ids }) => {
         setMessages(prev =>
           prev.map(m =>
-            m.id === event.payload.message_id
-              ? { ...m, delivery_status: 'delivered' as const }
+            m.delivery_status === 'queued' && message_ids.includes(m.id)
+              ? { ...m, delivery_status: 'dht_pending' as const }
               : m
           )
         );
-      }
-    );
+      }),
 
-    const unlistenFileReceived = listen<{
-      peer_id: string;
-      transfer_id: string;
-      message_id: string;
-      file_name: string;
-      file_path: string;
-      size: number;
-      mime_type: string | null;
-      caption: string;
-    }>('file-received', (event) => {
-      if (event.payload.peer_id !== contactRef.current.peer_id) return;
-      setFileTransfers(prev => {
-        const exists = prev.find(f => f.id === event.payload.transfer_id);
-        if (exists) {
-          return prev.map(f =>
-            f.id === event.payload.transfer_id
-              ? { ...f, status: 'completed' as const, local_path: event.payload.file_path }
-              : f
-          );
-        }
-        return [...prev, {
-          id: event.payload.transfer_id,
-          chat_id: event.payload.peer_id,
-          file_name: event.payload.file_name,
-          file_size: event.payload.size,
-          total_chunks: 1,
-          chunks_done: 1,
-          local_path: event.payload.file_path,
-          is_outgoing: false,
-          status: 'completed' as const,
-          timestamp: Math.floor(Date.now() / 1000),
-          mime_type: event.payload.mime_type,
-        }];
-      });
-      api.getMessages(contactRef.current.peer_id).then(setMessages).catch(console.error);
-    });
+      forThisContact<MailboxMessageIdsEvent>('mailbox-delivery-confirmed', ({ message_ids }) => {
+        setMessages(prev =>
+          prev.map(m => message_ids.includes(m.id) ? { ...m, delivery_status: 'delivered' as const } : m)
+        );
+      }),
 
-    const unlistenProgress = listen<{
-      peer_id: string;
-      transfer_id: string;
-      chunks_done: number;
-      total_chunks: number;
-    }>('file-transfer-progress', (event) => {
-      if (event.payload.peer_id !== contactRef.current.peer_id) return;
-      setFileTransfers(prev => prev.map(ft =>
-        ft.id === event.payload.transfer_id
-          ? {
-              ...ft,
-              chunks_done: event.payload.chunks_done,
-              total_chunks: event.payload.total_chunks,
-              status: 'in_progress' as const,
-            }
-          : ft
-      ));
-    });
-
-    const unlistenFailed = listen<{ peer_id: string; transfer_id: string }>(
-      'file-transfer-failed',
-      (event) => {
-        if (event.payload.peer_id !== contactRef.current.peer_id) return;
-        setFileTransfers(prev => prev.map(ft =>
-          ft.id === event.payload.transfer_id
-            ? { ...ft, status: 'failed' as const }
-            : ft
-        ));
-      }
-    );
-
-    const unlistenCompleted = listen<{ peer_id: string; transfer_id: string }>(
-      'file-transfer-completed',
-      (event) => {
-        if (event.payload.peer_id !== contactRef.current.peer_id) return;
-        setFileTransfers(prev => prev.map(ft =>
-          ft.id === event.payload.transfer_id
-            ? { ...ft, status: 'completed' as const, chunks_done: ft.total_chunks }
-            : ft
-        ));
-      }
-    );
+      forThisContact<MessagesReadEvent>('messages-read', ({ message_ids }) => {
+        setMessages(prev =>
+          prev.map(m => m.is_outgoing && message_ids.includes(m.id) ? { ...m, delivery_status: 'read' as const } : m)
+        );
+      }),
+    ];
 
     return () => {
-      unlistenMsg.then(fn => fn());
-      unlistenDelivered.then(fn => fn());
-      unlistenFileReceived.then(fn => fn());
-      unlistenProgress.then(fn => fn());
-      unlistenFailed.then(fn => fn());
-      unlistenCompleted.then(fn => fn());
+      subscriptions.forEach((subscription) => subscription.then((unlisten) => unlisten()));
     };
   }, []);
+
+  // While this conversation is open and the window is visible, its messages count as read.
+  useEffect(() => {
+    const reportRead = () => {
+      if (document.visibilityState === 'visible') api.markRead(contact.peer_id).catch(console.error);
+    };
+    reportRead();
+    document.addEventListener('visibilitychange', reportRead);
+    return () => document.removeEventListener('visibilitychange', reportRead);
+  }, [contact.peer_id, messages]);
 
   useEffect(() => {
     if (isInitialLoad.current) {
@@ -263,20 +268,6 @@ export function ChatArea({ contact, onStartCall }: ChatAreaProps) {
     }
   };
 
-  const statusIcon = (msgStatus: string, ft?: FileTransfer) => {
-    if (ft) {
-      if (ft.status === 'queued' || ft.status === 'pending') return ' ⏳';
-      if (ft.status === 'in_progress') return ' ✓';
-      if (ft.status === 'completed') return ' ✓✓';
-      if (ft.status === 'failed') return ' ✗';
-      return '';
-    }
-    if (msgStatus === 'queued') return ' ⏳';
-    if (msgStatus === 'sent') return ' ✓';
-    if (msgStatus === 'delivered') return ' ✓✓';
-    return '';
-  };
-
   const ftMap = new Map(fileTransfers.map(ft => [ft.id, ft]));
 
   if (loading) {
@@ -325,9 +316,13 @@ export function ChatArea({ contact, onStartCall }: ChatAreaProps) {
                 )}
                 <div className="message-time">
                   {new Date(msg.timestamp * 1000).toLocaleTimeString()}
-                  {msg.is_outgoing && (
-                    <span className="delivery-status">{statusIcon(msg.delivery_status, ft)}</span>
-                  )}
+                  {msg.is_outgoing && (() => {
+                    const key = ft ? ft.status : msg.delivery_status;
+                    const badge = statusBadge(key, Boolean(ft));
+                    return badge ? (
+                      <span className={`delivery-status ${key}`} title={badge.label}>{badge.icon}</span>
+                    ) : null;
+                  })()}
                 </div>
               </div>
             );

@@ -233,6 +233,56 @@ input:focus, textarea:focus {
   border-top: 1px solid #2d2d2d;
 }
 
+.dht-search-result {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #bbb;
+}
+
+.own-id {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.own-id .peer-id {
+  flex: 1;
+}
+
+.copy-id {
+  padding: 2px 8px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.network-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: #bbb;
+}
+
+.network-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.network-status--ok .network-status-dot {
+  background-color: #3fb950;
+}
+
+.network-status--pending .network-status-dot {
+  background-color: #d29922;
+}
+
+.network-status--local .network-status-dot {
+  background-color: #6e7681;
+}
+
 .contact-name {
   font-weight: 500;
   margin-bottom: 4px;
@@ -315,10 +365,16 @@ input:focus, textarea:focus {
   flex: 1;
 }
 
+/* Status of an outgoing message. Grey by default: only "read" is highlighted, so no other
+   status can pass for "seen". The meaning is in the element's `title`. */
 .delivery-status {
-  color: #4ade80;
+  color: #8a8a8a;
   font-size: 10px;
   margin-left: 4px;
+}
+
+.delivery-status.read {
+  color: #4ade80;
 }
 
 .empty-state {

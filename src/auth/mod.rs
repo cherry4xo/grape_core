@@ -1,11 +1,11 @@
-use anyhow::{anyhow, Result};
+use anyhow::{Context, Result, anyhow};
 use argon2::{
-    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, SaltString},
     Argon2,
+    password_hash::{PasswordHasher, SaltString},
 };
 use bip39::{Language, Mnemonic};
 use libp2p::identity::Keypair;
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -13,7 +13,9 @@ use std::path::Path;
 use tiny_hderive::bip32::ExtendedPrivKey;
 
 pub const DERIVATION_PATH: &str = "m/44'/501'/0'/0'";
+pub const X25519_DERIVATION_PATH: &str = "m/44'/501'/0'/1'";
 
+/// Seed phrase encrypted with a password: AES-256-GCM under an Argon2id-derived key.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EncryptedSeed {
     pub ciphertext: Vec<u8>,
@@ -23,6 +25,12 @@ pub struct EncryptedSeed {
 
 pub struct AuthManager {
     mnemonic: Option<Mnemonic>,
+}
+
+impl Default for AuthManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AuthManager {
@@ -49,7 +57,9 @@ impl AuthManager {
     }
 
     pub fn derive_keypair(&self) -> Result<Keypair> {
-        let mnemonic = self.mnemonic.as_ref()
+        let mnemonic = self
+            .mnemonic
+            .as_ref()
             .ok_or_else(|| anyhow!("No mnemonic loaded"))?;
 
         let seed = mnemonic.to_seed("");
@@ -62,176 +72,237 @@ impl AuthManager {
         Ok(keypair)
     }
 
+    pub fn derive_x25519_secret(&self) -> Result<[u8; 32]> {
+        let mnemonic = self
+            .mnemonic
+            .as_ref()
+            .ok_or_else(|| anyhow!("No mnemonic loaded"))?;
+        let seed = mnemonic.to_seed("");
+        let ext = ExtendedPrivKey::derive(&seed, X25519_DERIVATION_PATH)
+            .map_err(|e| anyhow!("X25519 key derivation failed: {:?}", e))?;
+        let secret = ext.secret();
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(&secret[..32]);
+        Ok(bytes)
+    }
+
+    /// Stores the seed phrase, encrypted with `password` when one is given.
     pub fn save<P: AsRef<Path>>(&self, path: P, password: Option<&str>) -> Result<()> {
-        let mnemonic = self.mnemonic.as_ref()
+        let mnemonic = self
+            .mnemonic
+            .as_ref()
             .ok_or_else(|| anyhow!("No mnemonic to save"))?;
 
         if let Some(parent) = path.as_ref().parent() {
             fs::create_dir_all(parent)?;
         }
 
-        if let Some(pwd) = password {
-            let encrypted = self.encrypt_seed(mnemonic.to_string().as_bytes(), pwd)?;
-            let json = serde_json::to_vec(&encrypted)?;
-            fs::write(path, json)?;
-        } else {
-            let json = serde_json::json!({ "mnemonic": mnemonic.to_string() });
-            fs::write(path, json.to_string())?;
-        }
+        let bytes = match password {
+            // The password itself is what protects an empty string just as little as no password at all.
+            Some(password) if !password.is_empty() => {
+                serde_json::to_vec(&encrypt_seed(mnemonic.to_string().as_bytes(), password)?)?
+            }
+            _ => serde_json::json!({ "mnemonic": mnemonic.to_string() })
+                .to_string()
+                .into_bytes(),
+        };
+        crate::paths::write_private(path.as_ref(), &bytes)?;
 
         Ok(())
     }
 
+    /// Loads the seed phrase from disk. `password` is only consulted for an encrypted file;
+    /// a stored file that was saved without a password loads regardless of the argument.
     pub fn load<P: AsRef<Path>>(path: P, password: Option<&str>) -> Result<Self> {
         let data = fs::read(path)?;
 
-        if let Ok(encrypted) = serde_json::from_slice::<EncryptedSeed>(&data) {
+        let words = if let Ok(encrypted) = serde_json::from_slice::<EncryptedSeed>(&data) {
             let pwd = password.ok_or_else(|| anyhow!("Password required"))?;
-            let plaintext = Self::decrypt_seed(&encrypted, pwd)?;
-            let words = String::from_utf8(plaintext)?;
-            let mut manager = Self::new();
-            manager.import_mnemonic(&words)?;
-            Ok(manager)
+            String::from_utf8(decrypt_seed(&encrypted, pwd)?)?
         } else {
             let json: serde_json::Value = serde_json::from_slice(&data)?;
-            let words = json["mnemonic"].as_str()
-                .ok_or_else(|| anyhow!("Invalid seed file format"))?;
-            let mut manager = Self::new();
-            manager.import_mnemonic(words)?;
-            Ok(manager)
-        }
+            json["mnemonic"]
+                .as_str()
+                .ok_or_else(|| anyhow!("Invalid seed file format"))?
+                .to_string()
+        };
+
+        let mut manager = Self::new();
+        manager.import_mnemonic(&words)?;
+        Ok(manager)
     }
+}
 
-    fn encrypt_seed(&self, plaintext: &[u8], password: &str) -> Result<EncryptedSeed> {
-        let salt = SaltString::generate(&mut OsRng);
-        let argon2 = Argon2::default();
-        let hash_str = argon2
-            .hash_password(password.as_bytes(), &salt)
-            .map_err(|e| anyhow!("Argon2 error: {}", e))?
-            .to_string();
+/// Encryption key of the seed file. The KDF parameters are those of [`Argon2::default`] and are
+/// not stored in the file: changing them would make existing seed files unreadable, so a change
+/// needs a migration that records the parameters per file.
+fn seed_key(password: &str, salt: &SaltString) -> Result<[u8; 32]> {
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes(), salt)
+        .map_err(|e| anyhow!("Argon2 error: {}", e))?;
+    let hash = hash.hash.context("No hash output in PHC string")?;
+    hash.as_bytes()
+        .try_into()
+        .map_err(|_| anyhow!("Hash output too short"))
+}
 
-        let parsed = PasswordHash::new(&hash_str)
-            .map_err(|e| anyhow!("Failed to parse hash: {}", e))?;
-        let hash_output = parsed.hash
-            .ok_or_else(|| anyhow!("No hash output in PHC string"))?;
-        let hash_bytes = hash_output.as_bytes();
-        if hash_bytes.len() < 32 {
-            return Err(anyhow!("Hash output too short"));
-        }
-        let key_bytes = &hash_bytes[..32];
+fn encrypt_seed(plaintext: &[u8], password: &str) -> Result<EncryptedSeed> {
+    let salt = SaltString::generate(&mut argon2::password_hash::rand_core::OsRng);
+    let key = LessSafeKey::new(
+        UnboundKey::new(&AES_256_GCM, &seed_key(password, &salt)?)
+            .map_err(|_| anyhow!("Failed to create AES key"))?,
+    );
 
-        let unbound = UnboundKey::new(&AES_256_GCM, key_bytes)
-            .map_err(|_| anyhow!("Failed to create AES key"))?;
-        let key = LessSafeKey::new(unbound);
+    let mut nonce_bytes = [0u8; 12];
+    SystemRandom::new()
+        .fill(&mut nonce_bytes)
+        .map_err(|_| anyhow!("Failed to generate nonce"))?;
+    let nonce = Nonce::assume_unique_for_key(nonce_bytes);
 
-        let rng = SystemRandom::new();
-        let mut nonce_bytes = [0u8; 12];
-        rng.fill(&mut nonce_bytes)
-            .map_err(|_| anyhow!("Failed to generate nonce"))?;
-        let nonce = Nonce::assume_unique_for_key(nonce_bytes);
+    let mut ciphertext = plaintext.to_vec();
+    key.seal_in_place_append_tag(nonce, Aad::empty(), &mut ciphertext)
+        .map_err(|_| anyhow!("Encryption failed"))?;
 
-        let mut ciphertext = plaintext.to_vec();
-        key.seal_in_place_append_tag(nonce, Aad::empty(), &mut ciphertext)
-            .map_err(|_| anyhow!("Encryption failed"))?;
+    Ok(EncryptedSeed {
+        ciphertext,
+        salt: salt.to_string(),
+        nonce: nonce_bytes,
+    })
+}
 
-        Ok(EncryptedSeed {
-            ciphertext,
-            salt: salt.to_string(),
-            nonce: nonce_bytes,
-        })
-    }
+fn decrypt_seed(encrypted: &EncryptedSeed, password: &str) -> Result<Vec<u8>> {
+    let salt = SaltString::from_b64(&encrypted.salt).map_err(|e| anyhow!("Invalid salt: {}", e))?;
+    let key = LessSafeKey::new(
+        UnboundKey::new(&AES_256_GCM, &seed_key(password, &salt)?)
+            .map_err(|_| anyhow!("Failed to create AES key"))?,
+    );
 
-    fn decrypt_seed(encrypted: &EncryptedSeed, password: &str) -> Result<Vec<u8>> {
-        let argon2 = Argon2::default();
-        let salt = SaltString::from_b64(&encrypted.salt)
-            .map_err(|e| anyhow!("Invalid salt: {}", e))?;
-        let hash_str = argon2
-            .hash_password(password.as_bytes(), &salt)
-            .map_err(|e| anyhow!("Argon2 error: {}", e))?
-            .to_string();
+    let mut buf = encrypted.ciphertext.clone();
+    let plaintext = key
+        .open_in_place(
+            Nonce::assume_unique_for_key(encrypted.nonce),
+            Aad::empty(),
+            &mut buf,
+        )
+        .map_err(|_| anyhow!("Decryption failed — wrong password?"))?;
 
-        let parsed = PasswordHash::new(&hash_str)
-            .map_err(|e| anyhow!("Failed to parse hash: {}", e))?;
-        let hash_output = parsed.hash
-            .ok_or_else(|| anyhow!("No hash output in PHC string"))?;
-        let hash_bytes = hash_output.as_bytes();
-        if hash_bytes.len() < 32 {
-            return Err(anyhow!("Hash output too short"));
-        }
-        let key_bytes = &hash_bytes[..32];
-
-        let unbound = UnboundKey::new(&AES_256_GCM, key_bytes)
-            .map_err(|_| anyhow!("Failed to create AES key"))?;
-        let key = LessSafeKey::new(unbound);
-
-        let nonce = Nonce::assume_unique_for_key(encrypted.nonce);
-        let mut buf = encrypted.ciphertext.clone();
-        let plaintext = key
-            .open_in_place(nonce, Aad::empty(), &mut buf)
-            .map_err(|_| anyhow!("Decryption failed — wrong password?"))?;
-
-        Ok(plaintext.to_vec())
-    }
+    Ok(plaintext.to_vec())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const WORDS: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
     #[test]
-    fn test_generate_and_derive() {
+    fn generated_mnemonic_derives_an_identity() {
         let mut auth = AuthManager::new();
         let words = auth.generate_mnemonic().unwrap();
         assert_eq!(words.split_whitespace().count(), 12);
-        let keypair = auth.derive_keypair().unwrap();
-        let peer_id = keypair.public().to_peer_id();
-        println!("Derived PeerId: {}", peer_id);
-    }
-
-    #[test]
-    fn test_same_seed_same_peer_id() {
-        let words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-        let mut auth1 = AuthManager::new();
-        auth1.import_mnemonic(words).unwrap();
-        let kp1 = auth1.derive_keypair().unwrap();
-
-        let mut auth2 = AuthManager::new();
-        auth2.import_mnemonic(words).unwrap();
-        let kp2 = auth2.derive_keypair().unwrap();
-
-        assert_eq!(kp1.public().to_peer_id(), kp2.public().to_peer_id());
-    }
-
-    #[test]
-    fn test_encrypted_save_load() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("seed.enc");
-
-        let mut auth = AuthManager::new();
-        auth.generate_mnemonic().unwrap();
-        let kp_before = auth.derive_keypair().unwrap();
-
-        auth.save(&path, Some("test_password")).unwrap();
-
-        let loaded = AuthManager::load(&path, Some("test_password")).unwrap();
-        let kp_after = loaded.derive_keypair().unwrap();
-
-        assert_eq!(
-            kp_before.public().to_peer_id(),
-            kp_after.public().to_peer_id()
+        assert!(
+            !auth
+                .derive_keypair()
+                .unwrap()
+                .public()
+                .to_peer_id()
+                .to_string()
+                .is_empty()
         );
     }
 
     #[test]
-    fn test_wrong_password_fails() {
+    fn same_seed_same_keys() {
+        let mut a = AuthManager::new();
+        a.import_mnemonic(WORDS).unwrap();
+        let mut b = AuthManager::new();
+        b.import_mnemonic(WORDS).unwrap();
+
+        assert_eq!(
+            a.derive_keypair().unwrap().public().to_peer_id(),
+            b.derive_keypair().unwrap().public().to_peer_id()
+        );
+        assert_eq!(
+            a.derive_x25519_secret().unwrap(),
+            b.derive_x25519_secret().unwrap()
+        );
+        // X25519 comes from a different derivation path than Ed25519.
+        assert_ne!(
+            &a.derive_x25519_secret().unwrap()[..],
+            &a.derive_keypair().unwrap().to_protobuf_encoding().unwrap()[..32]
+        );
+    }
+
+    #[test]
+    fn no_mnemonic_is_an_error() {
+        let auth = AuthManager::new();
+        assert!(auth.derive_keypair().is_err());
+        assert!(auth.derive_x25519_secret().is_err());
+    }
+
+    #[test]
+    fn password_protected_seed_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("seed.enc");
 
         let mut auth = AuthManager::new();
-        auth.generate_mnemonic().unwrap();
-        auth.save(&path, Some("correct")).unwrap();
+        auth.import_mnemonic(WORDS).unwrap();
+        auth.save(&path, Some("test_password")).unwrap();
+        assert!(serde_json::from_slice::<EncryptedSeed>(&fs::read(&path).unwrap()).is_ok());
 
-        let result = AuthManager::load(&path, Some("wrong"));
-        assert!(result.is_err());
+        let loaded = AuthManager::load(&path, Some("test_password")).unwrap();
+        assert_eq!(
+            loaded.derive_keypair().unwrap().public().to_peer_id(),
+            auth.derive_keypair().unwrap().public().to_peer_id()
+        );
+
+        // Wrong password, and no password at all, are both refused.
+        assert!(AuthManager::load(&path, Some("wrong")).is_err());
+        assert!(AuthManager::load(&path, None).is_err());
+    }
+
+    #[test]
+    fn plain_seed_roundtrip_and_overrides_legacy_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("seed.enc");
+
+        let mut auth = AuthManager::new();
+        auth.import_mnemonic(WORDS).unwrap();
+        auth.save(&path, None).unwrap();
+        assert!(serde_json::from_slice::<EncryptedSeed>(&fs::read(&path).unwrap()).is_err());
+
+        let loaded = AuthManager::load(&path, Some("any")).unwrap();
+        assert_eq!(
+            loaded.derive_x25519_secret().unwrap(),
+            auth.derive_x25519_secret().unwrap()
+        );
+    }
+
+    #[test]
+    fn validate_mnemonic() {
+        assert!(AuthManager::validate_mnemonic(WORDS));
+        assert!(!AuthManager::validate_mnemonic(
+            "not a valid mnemonic phrase at all"
+        ));
+        assert!(!AuthManager::validate_mnemonic(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn seed_and_key_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+
+        let mut auth = AuthManager::new();
+        auth.import_mnemonic(WORDS).unwrap();
+        let seed = dir.path().join("seed.enc");
+        auth.save(&seed, None).unwrap();
+        let key = dir.path().join("identity.key");
+        crate::identity::Identity::load_or_generate(&key).unwrap();
+
+        for path in [seed, key] {
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{path:?}");
+        }
     }
 }

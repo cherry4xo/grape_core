@@ -2,10 +2,20 @@
 name = "videocalls"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
+
+# The core library and the desktop app share one dependency graph and one `target/` directory.
+[workspace]
+members = ["src-tauri"]
 
 [[bin]]
 name = "videocalls"
 path = "src/main.rs"
+
+[[bin]]
+# The server side of the network: bootstrap node, DHT server and relay.
+name = "videocalls-node"
+path = "src/node_main.rs"
 
 [lib]
 name = "videocalls"
@@ -13,40 +23,29 @@ crate-type = ["lib", "staticlib", "cdylib"]
 
 [dependencies]
 anyhow = "1.0.101"
+argon2 = "0.5"
 async-trait = "0.1.89"
-b58 = "0.1.2"
 bincode = "1.3"
+bip39 = { version = "2.0", features = ["rand"] }
 blake3 = "1.8.3"
-bytes = "1.11.1"
 chrono = { version = "0.4.43", features = ["serde"] }
-ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
 futures = "0.3.31"
-libp2p = { version = "0.56.0", features = ["tcp", "quic", "noise", "yamux", "gossipsub", "kad", "mdns", "relay", "dcutr", "identify", "ping", "macros", "tokio", "request-response", "autonat", "rsa", "dns"] }
-libp2p-autonat = "0.15.0"
-libp2p-identity = { version = "0.2.13", features = ["rsa"] }
-libp2p-quic = "0.13.0"
-libp2p-relay = "0.21.1"
+# `serde` makes `NetworkEvent` serializable straight to the frontend; `rsa` is needed to dial
+# `relay` makes a node usable as a relay server.
+libp2p = { version = "0.56.0", features = ["tcp", "quic", "noise", "yamux", "gossipsub", "kad", "mdns", "identify", "ping", "macros", "tokio", "request-response", "autonat", "dns", "relay", "dcutr", "serde"] }
+mime_guess = "2.0"
 noise = "0.9.0"
-rand = "0.8"
-rand_core = "0.6"
 ring = "0.17.14"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 sled = "0.34.7"
-sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio-native-tls"] }
-tauri = { version = "2.10.2", features = ["unstable"] }
-tauri-plugin-shell = "2"
-thiserror = "2.0.18"
+tiny-hderive = "0.3"
 tokio = { version = "1.49.0", features = ["full"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
-uuid = { version = "1.20.0", features = ["v4", "serde"] }
+# v7 ids sort by creation time: message ids order a chat's history within one second.
+uuid = { version = "1.20.0", features = ["v4", "v7", "serde"] }
 x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
-bip39 = { version = "2.0", features = ["rand"] }
-tiny-hderive = "0.3"
-argon2 = "0.5"
-mime_guess = "2.0"
 
 [dev-dependencies]
 tempfile = "3"
-

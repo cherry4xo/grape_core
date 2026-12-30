@@ -433,7 +433,7 @@ export function useWebRTC(onIncomingCall?: (state: CallState) => void) {
 
     pcRef.current = pc;
     return pc;
-  }, [setRemoteVideo, cleanup, startABR, attachDataChannelHandlers, addCandidateSafe, drainPendingCandidates]);
+  }, [setRemoteVideo, cleanup, startABR, attachDataChannelHandlers]);
 
   const startCall = useCallback(async (peerId: string, peerName: string | null, callType: CallType) => {
     const callId = crypto.randomUUID();
