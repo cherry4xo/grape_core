@@ -51,7 +51,7 @@ VIDEOCALLS_BOOTSTRAP="/dns4/node.example.com/tcp/8443/p2p/12D3KooW…" npm run t
 VIDEOCALLS_BOOTSTRAP="/dns4/node.example.com/tcp/8443/p2p/12D3KooW…" ./videocalls-app
 ```
 
-Чтобы сборка для других людей работала без настройки, впишите адрес узла в `BUILT_IN_ADDRESSES` в `src/network/bootstrap.rs`: переменная окружения тогда нужна только для отладки.
+Адрес узла уже вписан в `BUILT_IN_ADDRESSES` в `src/network/bootstrap.rs`, так что сборки для других людей работают без настройки. Переменная окружения нужна, чтобы указать другой узел; пустое значение `VIDEOCALLS_BOOTSTRAP=""` отключает узел и оставляет только локальную сеть. При смене адреса узла впишите в `BUILT_IN_ADDRESSES` новую строку `Client setting`.
 
 ## Эксплуатация
 

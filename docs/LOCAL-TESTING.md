@@ -110,7 +110,7 @@ VIDEOCALLS_BOOTSTRAP=/ip4/127.0.0.1/tcp/44441/p2p/<PeerId узла> VIDEOCALLS_S
 
 Клиент также просит узел работать для него relay: в его логе появляется `🔌 Relay reservation accepted` и `📡 Reachable through a relay: <адрес узла>/p2p-circuit/p2p/<PeerId клиента>`, в логе узла — `Relay reservation accepted for <клиент>`. Другой клиент может набрать этот адрес командой `dial` — соединение пройдёт через узел (`Connected to … through a relay` в интерфейсе, `Relaying … ↔ …` в логе узла). На одной машине прямое соединение обычно возможно, и тогда сразу появляется `⚡ Direct connection to … established`.
 
-Без узла (`VIDEOCALLS_BOOTSTRAP` не задан) эти строки не появляются, а узлы всё равно находят друг друга по mDNS. Запуск на сервере — в [deploy/README.md](../deploy/README.md).
+Без узла (`VIDEOCALLS_BOOTSTRAP=""`, потому что адрес узла вшит в приложение) эти строки не появляются, а узлы всё равно находят друг друга по mDNS. Запуск на сервере — в [deploy/README.md](../deploy/README.md).
 
 ## Что локально не проверить
 

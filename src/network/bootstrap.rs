@@ -7,10 +7,12 @@
 use libp2p::{Multiaddr, PeerId, multiaddr::Protocol};
 use std::str::FromStr;
 
-/// Addresses of the nodes every client starts from. Empty until the first own node exists:
-/// a node is launched on a server (see `deploy/`), and its public address goes here so that
-/// builds for other people need no configuration.
-const BUILT_IN_ADDRESSES: &[&str] = &[];
+/// Addresses of the nodes every client starts from, so that builds for other people need no
+/// configuration. The address comes from the node's log (`Client setting: …`), see `deploy/`.
+/// A node that moves to another address gets a new entry here: the old one is dropped once
+/// every client has updated.
+const BUILT_IN_ADDRESSES: &[&str] =
+    &["/ip4/103.137.248.23/tcp/8443/p2p/12D3KooWMmZaqbw59iUikhwqvmzdwSugCVHzvKnUDfieX6ZUAzM3"];
 
 /// Comma-separated list of bootstrap addresses. Overrides the built-in ones; an empty value
 /// means "no bootstrap node", i.e. LAN only.
@@ -89,6 +91,15 @@ mod tests {
         .unwrap();
         assert_eq!(nodes.len(), 2);
         assert_eq!(nodes[0].peer_id, nodes[1].peer_id);
+    }
+
+    #[test]
+    fn the_built_in_addresses_are_valid() {
+        // A typo here would leave every client without a network, and only at runtime.
+        assert_eq!(
+            parse_list(&BUILT_IN_ADDRESSES.join(",")).unwrap().len(),
+            BUILT_IN_ADDRESSES.len()
+        );
     }
 
     #[test]
