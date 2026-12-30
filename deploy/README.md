@@ -11,7 +11,7 @@
 ## Требования
 
 - Сервер с постоянным публичным адресом, Docker и Docker Compose v2.
-- Открытые входящие порты **443 TCP** и **443 UDP**. Эти порты не должны быть заняты веб-сервером.
+- Открытый входящий порт **8443 TCP** и **8443 UDP** (или любой другой — задаётся в `.env`). Порт не должен быть занят другой службой.
 
 Пошаговая инструкция для сервера — [docs/VPS-SETUP.md](../docs/VPS-SETUP.md).
 
@@ -21,19 +21,20 @@
 
 ```bash
 cd videocalls/deploy
-echo 'NODE_PUBLIC_ADDR=/dns4/node.example.com/tcp/443' > .env
+echo 'NODE_PUBLIC_HOST=node.example.com' > .env   # домен или публичный IP сервера
+echo 'NODE_PORT=8443' >> .env                       # необязательно: это и так значение по умолчанию
 docker compose up -d --build
 docker compose logs node | grep "Client setting"
 ```
 
 Адрес задаётся в файле `deploy/.env`: compose читает его при каждой команде, поэтому `logs`, `restart` и `down` работают без переменной окружения. Файл в git не попадает.
 
-`NODE_PUBLIC_ADDR` — адрес, по которому клиенты достигают сервер. Внутри контейнера у узла частный адрес, поэтому без этой переменной узел не сможет работать relay: клиенты получат адрес, по которому до него не достучаться.
+`NODE_PUBLIC_HOST` — домен или публичный IP, по которому клиенты достигают сервер. Внутри контейнера у узла частный адрес, поэтому без этой переменной узел не сможет работать relay: клиенты получат адрес, по которому до него не достучаться. Порт и адрес узла узел собирает из `NODE_PUBLIC_HOST` и `NODE_PORT` сам, так что они не могут разойтись.
 
 В логе будет готовый адрес узла:
 
 ```
-Client setting: VIDEOCALLS_BOOTSTRAP=/dns4/node.example.com/tcp/443/p2p/12D3KooW…
+Client setting: VIDEOCALLS_BOOTSTRAP=/dns4/node.example.com/tcp/8443/p2p/12D3KooW…
 ```
 
 Домен лучше IP: при смене сервера адрес узла останется прежним, и клиентам ничего не придётся перенастраивать.
@@ -44,10 +45,10 @@ Client setting: VIDEOCALLS_BOOTSTRAP=/dns4/node.example.com/tcp/443/p2p/12D3KooW
 
 ```bash
 # Разработка
-VIDEOCALLS_BOOTSTRAP="/dns4/node.example.com/tcp/443/p2p/12D3KooW…" npm run tauri:dev
+VIDEOCALLS_BOOTSTRAP="/dns4/node.example.com/tcp/8443/p2p/12D3KooW…" npm run tauri:dev
 
 # Готовое приложение
-VIDEOCALLS_BOOTSTRAP="/dns4/node.example.com/tcp/443/p2p/12D3KooW…" ./videocalls-app
+VIDEOCALLS_BOOTSTRAP="/dns4/node.example.com/tcp/8443/p2p/12D3KooW…" ./videocalls-app
 ```
 
 Чтобы сборка для других людей работала без настройки, впишите адрес узла в `BUILT_IN_ADDRESSES` в `src/network/bootstrap.rs`: переменная окружения тогда нужна только для отладки.
@@ -67,12 +68,13 @@ VIDEOCALLS_BOOTSTRAP="/dns4/node.example.com/tcp/443/p2p/12D3KooW…" ./videocal
 
 | Переменная | По умолчанию | Что задаёт |
 |------------|--------------|------------|
-| `NODE_PUBLIC_ADDR` | нет | адреса, по которым клиенты достигают сервер, через запятую; для `docker-compose.yml` обязательна |
-| `NODE_LISTEN` | `/ip4/0.0.0.0/tcp/443,/ip4/0.0.0.0/udp/443/quic-v1` | адреса прослушивания, через запятую |
+| `NODE_PUBLIC_HOST` | нет | домен (`/dns4/`) или IP (`/ip4/`, `/ip6/`), по которому клиенты достигают сервер; для `docker-compose.yml` обязательна |
+| `NODE_PORT` | `8443` | порт узла: и порт прослушивания, и порт в адресе для клиентов; TCP и UDP |
+| `NODE_LISTEN` | `/ip4/0.0.0.0/tcp/<NODE_PORT>,/ip4/0.0.0.0/udp/<NODE_PORT>/quic-v1` | адреса прослушивания, через запятую; нужно только для нестандартной схемы |
 | `NODE_DATA_DIR` | `/data` в образе | каталог с идентификацией узла и записями DHT |
 | `RUST_LOG` | `info` | подробность лога |
 
-Другой порт: поменяйте `ports` в `docker-compose.yml` и добавьте `NODE_LISTEN` в секцию `environment` сервиса.
+Другой порт: впишите `NODE_PORT` в `.env` и выполните `docker compose up -d`; порт должен быть открыт в фаерволе. Порт ниже 1024 привилегированный — для него раскомментируйте `cap_add` в `docker-compose.yml`.
 
 Сборка через прокси с подменой TLS-сертификата: cargo внутри контейнера должен доверять сертификату прокси. Передайте его как build secret, а затем запустите готовый образ:
 

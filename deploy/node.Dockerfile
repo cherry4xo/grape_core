@@ -32,5 +32,5 @@ RUN mkdir -p /data && chown 1000:1000 /data
 COPY --from=build /usr/local/bin/videocalls-node /usr/local/bin/videocalls-node
 ENV NODE_DATA_DIR=/data
 USER 1000:1000
-EXPOSE 443/tcp 443/udp
+EXPOSE 8443/tcp 8443/udp
 CMD ["videocalls-node"]
