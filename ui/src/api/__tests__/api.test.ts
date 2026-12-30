@@ -20,6 +20,14 @@ describe('api — contacts', () => {
   });
 });
 
+describe('api — files', () => {
+  it('pickFile asks the backend for a file and returns its path', async () => {
+    mockInvoke.mockResolvedValue('/home/me/report.pdf');
+    await expect(api.pickFile()).resolves.toBe('/home/me/report.pdf');
+    expect(mockInvoke).toHaveBeenCalledWith('pick_file');
+  });
+});
+
 describe('api — messages', () => {
   it('sendMessage passes peerId and message', async () => {
     mockInvoke.mockResolvedValue(undefined);

@@ -1,6 +1,5 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { api } from '../api';
 import type {
   FileReceivedEvent,
@@ -221,9 +220,8 @@ export function ChatArea({ contact, onStartCall }: ChatAreaProps) {
   };
 
   const handleFilePick = async () => {
-    const selected = await openDialog({ multiple: false, directory: false });
-    if (!selected) return;
-    const filePath = selected as string;
+    const filePath = await api.pickFile();
+    if (!filePath) return;
     const fileName = filePath.split('/').pop() || filePath.split('\\').pop() || 'file';
 
     const tempTransferId = crypto.randomUUID();

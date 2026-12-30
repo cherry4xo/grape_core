@@ -23,8 +23,7 @@
             "core:default",
             "core:event:allow-listen",
             "core:event:allow-emit",
-            "core:webview:allow-internal-toggle-devtools",
-            "dialog:allow-open"
+            "core:webview:allow-internal-toggle-devtools"
           ]
         }
       ]
