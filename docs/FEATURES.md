@@ -35,7 +35,7 @@
 | Прослушивание | `/ip4/0.0.0.0/tcp/0` — случайный порт, только TCP |
 | Behaviour | `ping`, `mdns`, `request-response`, `kademlia`, `gossipsub`, `autonat`, `identify` |
 | Протокол сообщений | `/videocalls/message/1.0.0` (request-response); кадр не длиннее 260 КиБ, таймаут запроса 60 с |
-| Bootstrap | адреса узлов сети из `VIDEOCALLS_BOOTSTRAP` или `BUILT_IN_ADDRESSES` (`src/network/bootstrap.rs`); встроенный список пока пуст — без настройки работает только LAN. В CLI есть команда `bootstrap` |
+| Bootstrap | адреса узлов сети из `VIDEOCALLS_BOOTSTRAP` или `BUILT_IN_ADDRESSES` (`src/network/bootstrap.rs`); адрес узла сети вписан 2026-12-30, так что сборка подключается к нему без настройки; пустое значение `VIDEOCALLS_BOOTSTRAP=""` отключает узел и оставляет только LAN. В CLI есть команда `bootstrap` |
 | Kademlia | режим `Server`, собственный протокол `/videocalls/kad/1.0.0`: DHT общий только для пользователей приложения, публичная сеть IPFS не используется. Персистентное хранилище записей в sled (`kad_store.rs`) |
 | GossipSub | подписанные сообщения, `ValidationMode::Strict` |
 | Autonat | только логирует статус NAT, на поведение не влияет |
