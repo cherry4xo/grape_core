@@ -1,6 +1,10 @@
 # videocalls-node on a server with a public address.
 #
-#   echo NODE_PUBLIC_ADDR=/dns4/node.example.com/tcp/443 > .env    # how clients reach this server
+# Everything is set in .env next to this file:
+#
+#   NODE_PUBLIC_HOST=node.example.com    # the domain name or public IP clients reach this server at
+#   NODE_PORT=8443                       # optional: the port, 8443 unless you set another
+#
 #   cd deploy && docker compose up -d --build
 #
 # Then take the node's address from the log and put it into VIDEOCALLS_BOOTSTRAP on the
@@ -14,17 +18,19 @@ services:
     image: videocalls-node
     restart: unless-stopped
     # Inside the container the node has a private address. The relay tells its clients to
-    # connect through NODE_PUBLIC_ADDR, so without it relaying cannot work.
+    # connect through NODE_PUBLIC_HOST, so without it relaying cannot work.
     environment:
-      NODE_PUBLIC_ADDR: ${NODE_PUBLIC_ADDR:?set NODE_PUBLIC_ADDR to the public multiaddr of this server, e.g. /dns4/node.example.com/tcp/443}
+      NODE_PUBLIC_HOST: ${NODE_PUBLIC_HOST:?set NODE_PUBLIC_HOST in .env to the domain name or public IP of this server, e.g. node.example.com}
+      NODE_PORT: ${NODE_PORT:-8443}
     ports:
-      - "443:443" # TCP
-      - "443:443/udp" # QUIC
+      - "${NODE_PORT:-8443}:${NODE_PORT:-8443}" # TCP
+      - "${NODE_PORT:-8443}:${NODE_PORT:-8443}/udp" # QUIC
     volumes:
       - node-data:/data
-    # 443 is a privileged port. The node does not run as root; it gets only the right to bind it.
-    cap_add:
-      - NET_BIND_SERVICE
+    # A port below 1024 is privileged. The node does not run as root, so for NODE_PORT under
+    # 1024 give it the one right it needs:
+    # cap_add:
+    #   - NET_BIND_SERVICE
 
 volumes:
   node-data:

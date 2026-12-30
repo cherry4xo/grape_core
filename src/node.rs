@@ -20,7 +20,7 @@ use tracing::{debug, info, warn};
 const NODE_RECORD_CAPACITY: usize = 16_384;
 
 pub struct NodeConfig {
-    /// Where the node accepts connections, e.g. `/ip4/0.0.0.0/tcp/443`.
+    /// Where the node accepts connections, e.g. `/ip4/0.0.0.0/tcp/8443`.
     pub listen_addrs: Vec<Multiaddr>,
     /// Directory for the node's own data: the DHT record store.
     pub data_dir: PathBuf,
