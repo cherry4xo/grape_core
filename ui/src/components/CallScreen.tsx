@@ -54,6 +54,8 @@ export function CallScreen({
   return (
     <div className="call-screen">
       <video ref={remoteVideoRef} className="remote-video" autoPlay playsInline />
+      {/* A switched-off camera leaves the last frame in the video element: cover it. */}
+      {callState.remoteVideoOff && <div className="remote-video-off" role="status">Camera off</div>}
       <video ref={localVideoRef} className="local-video" autoPlay playsInline muted />
 
       <div className="call-info">

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { api } from '../api';
-import type { BitrateLevel, CallChatMessage, CallState, CallType } from '../types';
+import type { BitrateLevel, CallChatMessage, CallMediaState, CallState, CallType } from '../types';
 
 const ICE_SERVERS: RTCIceServer[] = []; // LAN only — mDNS handles discovery
 
@@ -50,8 +50,51 @@ type Signal =
 const INITIAL_STATE: CallState = {
   status: 'idle', peerId: null, peerName: null, callId: null,
   callType: 'audio', isMuted: false, isVideoOff: false,
-  isSharingScreen: false, startTime: null,
+  isSharingScreen: false, remoteVideoOff: false, startTime: null,
 };
+
+// ── Call statistics for the log ─────────────────────────────────────────────
+type StatsSnapshot = { at: number; bytes: number; frames: number };
+
+/**
+ * One line about the incoming video and the network path it takes. Bitrate and frame rate are
+ * measured since the previous snapshot, so the log shows lag building up instead of totals.
+ */
+export function describeCallStats(
+  stats: RTCStatsReport,
+  previous: StatsSnapshot | null,
+): { line: string; snapshot: StatsSnapshot | null } {
+  const records: Record<string, unknown>[] = [];
+  stats.forEach(record => { records.push(record as unknown as Record<string, unknown>); });
+  const video = records.find(r => r.type === 'inbound-rtp' && r.kind === 'video');
+  const pair = records.find(r => r.type === 'candidate-pair' && r.nominated === true)
+    ?? records.find(r => r.type === 'candidate-pair' && r.state === 'succeeded');
+  const parts: string[] = [];
+
+  if (video) {
+    const bytes = Number(video.bytesReceived ?? 0);
+    const frames = Number(video.framesDecoded ?? video.framesReceived ?? 0);
+    const at = Number(video.timestamp ?? 0);
+    if (previous && at > previous.at) {
+      parts.push(`video ${Math.round((bytes - previous.bytes) * 8 / (at - previous.at))} kbit/s`);
+      parts.push(`${Math.round((frames - previous.frames) * 1000 / (at - previous.at))} fps`);
+    }
+    parts.push(`${video.frameWidth}x${video.frameHeight}`);
+    parts.push(`lost ${video.packetsLost ?? 0}`);
+    parts.push(`frozen for ${Number(video.totalFreezesDuration ?? 0).toFixed(1)} s`);
+    previous = { at, bytes, frames };
+  }
+  if (pair) {
+    const end = (id: unknown) => records.find(r => r.id === id);
+    const local = end(pair.localCandidateId);
+    const remote = end(pair.remoteCandidateId);
+    parts.push(`via ${local?.candidateType ?? '?'} ${local?.protocol ?? '?'} ${local?.address ?? ''} to `
+      + `${remote?.candidateType ?? '?'} ${remote?.protocol ?? '?'} ${remote?.address ?? ''}`);
+    parts.push(`rtt ${Math.round(Number(pair.currentRoundTripTime ?? 0) * 1000)} ms`);
+  }
+  return { line: parts.join(', '), snapshot: previous };
+}
+// ──────────────────────────────────────────────────────────────────────────
 
 // ── Debug logger ─────────────────────────────────────────────────────────────
 const LOG_PREFIX = '[WebRTC]';
@@ -95,6 +138,8 @@ export function useWebRTC(onIncomingCall?: (state: CallState) => void) {
 
   // B2 — DataChannel ref
   const dataChannelRef = useRef<RTCDataChannel | null>(null);
+  // What the peer last said about its camera; a call starts with it on.
+  const peerVideoOffRef = useRef(false);
 
   // Accumulate remote tracks into one stable MediaStream (ontrack fires per-track)
   const remoteStreamRef = useRef<MediaStream>(new MediaStream());
@@ -167,6 +212,7 @@ export function useWebRTC(onIncomingCall?: (state: CallState) => void) {
     // B2 — null the DataChannel ref; pc.close() handles SCTP shutdown
     // Do NOT call dc.close() here — it sends SCTP SHUTDOWN to peer triggering their cleanup
     dataChannelRef.current = null;
+    peerVideoOffRef.current = false;
     setCallMessages([]);
 
     // Fix 3 — reset remote stream accumulator
@@ -234,6 +280,8 @@ export function useWebRTC(onIncomingCall?: (state: CallState) => void) {
     // Apply initial bitrate cap NOW — after negotiation is complete, not before
     applyBitrateLevel(pc, 'high').catch(() => {});
 
+    let ticks = 0;
+    let snapshot: StatsSnapshot | null = null;
     abrRef.current.intervalId = setInterval(async () => {
       // Guard: skip if PC is no longer connected (avoids getStats on closed PC)
       if (pc.connectionState !== 'connected') return;
@@ -243,6 +291,11 @@ export function useWebRTC(onIncomingCall?: (state: CallState) => void) {
 
       try {
         const stats = await pc.getStats();
+        if (++ticks % 5 === 0) {
+          const described = describeCallStats(stats, snapshot);
+          snapshot = described.snapshot;
+          if (described.line) wlog('STATS', described.line);
+        }
         let packetLoss = 0, rtt = 0;
         stats.forEach(r => {
           if (r.type === 'inbound-rtp' && r.kind === 'video') {
@@ -282,20 +335,51 @@ export function useWebRTC(onIncomingCall?: (state: CallState) => void) {
     }, 2_000);
   }, [applyBitrateLevel]);
 
+  // Tells the peer whether it is receiving a camera picture. A switched-off camera just stops
+  // the picture, and a webview that is not told keeps the last frame on screen.
+  const sendMediaState = useCallback((
+    videoOff = callStateRef.current.isVideoOff && !callStateRef.current.isSharingScreen,
+  ) => {
+    const dc = dataChannelRef.current;
+    if (!dc || dc.readyState !== 'open') return;
+    const msg: CallMediaState = { control: 'media', videoOff };
+    wlog('TRACK', `telling the peer videoOff=${videoOff}`);
+    dc.send(JSON.stringify(msg));
+  }, []);
+
   // B2 — DataChannel handlers
   const attachDataChannelHandlers = useCallback((dc: RTCDataChannel) => {
-    dc.onopen  = () => console.log('[DataChannel] open');
+    dc.onopen  = () => {
+      console.log('[DataChannel] open');
+      // The camera may have been switched off before the channel could carry the news.
+      sendMediaState();
+    };
     dc.onclose = () => console.log('[DataChannel] closed');
     dc.onerror = (e) => console.warn('[DataChannel] error', e);
     dc.onmessage = (event) => {
       try {
-        const msg = JSON.parse(event.data) as CallChatMessage;
-        setCallMessages(prev => [...prev, { ...msg, fromSelf: false }]);
+        const parsed: unknown = JSON.parse(event.data);
+        if (typeof parsed !== 'object' || parsed === null) throw new Error('not an object');
+        const msg = parsed as Record<string, unknown>;
+        if (msg.control === 'media') {
+          const videoOff = msg.videoOff === true;
+          wlog('TRACK', `the peer reports videoOff=${videoOff}`);
+          peerVideoOffRef.current = videoOff;
+          setCallState(prev => ({ ...prev, remoteVideoOff: videoOff }));
+          return;
+        }
+        if (typeof msg.id !== 'string' || typeof msg.text !== 'string') {
+          console.warn('[DataChannel] unknown message:', event.data);
+          return;
+        }
+        setCallMessages(prev => [...prev, {
+          id: msg.id as string, text: msg.text as string, timestamp: Number(msg.timestamp), fromSelf: false,
+        }]);
       } catch {
         console.warn('[DataChannel] unparseable:', event.data);
       }
     };
-  }, []);
+  }, [sendMediaState]);
 
   const createPC = useCallback((peerId: string, callId: string) => {
     wlog('PC', `createPC peerId=${peerId.slice(0,8)} callId=${callId.slice(0,8)}`);
@@ -537,9 +621,11 @@ export function useWebRTC(onIncomingCall?: (state: CallState) => void) {
   }, []);
 
   const toggleVideo = useCallback(() => {
-    localStreamRef.current?.getVideoTracks().forEach(t => { t.enabled = !t.enabled; });
-    setCallState(prev => ({ ...prev, isVideoOff: !prev.isVideoOff }));
-  }, []);
+    const videoOff = !callStateRef.current.isVideoOff;
+    localStreamRef.current?.getVideoTracks().forEach(t => { t.enabled = !videoOff; });
+    setCallState(prev => ({ ...prev, isVideoOff: videoOff }));
+    sendMediaState(videoOff && !callStateRef.current.isSharingScreen);
+  }, [sendMediaState]);
 
   const toggleScreenShare = useCallback(async () => {
     if (callStateRef.current.isSharingScreen) {
@@ -551,8 +637,16 @@ export function useWebRTC(onIncomingCall?: (state: CallState) => void) {
         if (sender) await sender.replaceTrack(camTrack);
       }
       setCallState(prev => ({ ...prev, isSharingScreen: false }));
+      sendMediaState(callStateRef.current.isVideoOff);
     } else {
-      const screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      let screen: MediaStream;
+      try {
+        screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      } catch (e) {
+        wlog('SCREEN', 'getDisplayMedia failed', e);
+        alert('Screen sharing could not be started: ' + e);
+        return;
+      }
       screenStreamRef.current = screen;
       const screenTrack = screen.getVideoTracks()[0];
       if (pcRef.current) {
@@ -568,8 +662,10 @@ export function useWebRTC(onIncomingCall?: (state: CallState) => void) {
       }
       screenTrack.onended = () => toggleScreenShare();
       setCallState(prev => ({ ...prev, isSharingScreen: true }));
+      // The screen is what the peer sees now, whatever the camera does.
+      sendMediaState(false);
     }
-  }, []);
+  }, [sendMediaState]);
 
   // B2 — sendCallMessage
   const sendCallMessage = useCallback((text: string) => {

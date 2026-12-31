@@ -47,6 +47,13 @@ export interface CallChatMessage {
   fromSelf: boolean;
 }
 
+/** Tells the peer what it is receiving from us; travels over the call's data channel. */
+export interface CallMediaState {
+  control: 'media';
+  /** The peer gets no camera picture from us right now. */
+  videoOff: boolean;
+}
+
 export type CallStatus = 'idle' | 'calling' | 'ringing' | 'connected' | 'ended';
 
 export interface CallState {
@@ -58,6 +65,8 @@ export interface CallState {
   isMuted: boolean,
   isVideoOff: boolean;
   isSharingScreen: boolean;
+  /** The peer switched its camera off: its picture is not to be shown. */
+  remoteVideoOff: boolean;
   startTime: number | null;
   offerSdp?: string;
 }
