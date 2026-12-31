@@ -40,8 +40,31 @@ pub fn run() {
         ])
         .setup(|app| {
             commands::setup(app)?;
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                allow_media_capture(&window);
+            }
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// Grants the page its own camera and microphone. The webview does not answer the permission
+/// requests of WebKitGTK, and an unanswered request is a refusal: every call would then fail with
+/// `NotAllowedError`. Only media requests are answered; everything else keeps the default.
+#[cfg(target_os = "linux")]
+fn allow_media_capture(window: &tauri::WebviewWindow) {
+    use webkit2gtk::prelude::*;
+
+    let _ = window.with_webview(|webview| {
+        webview.inner().connect_permission_request(|_, request| {
+            if request.is::<webkit2gtk::UserMediaPermissionRequest>() {
+                request.allow();
+                true
+            } else {
+                false
+            }
+        });
+    });
 }

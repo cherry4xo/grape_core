@@ -28,3 +28,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # The core library is the parent project.
 videocalls = { path = ".." }
+
+# To answer WebKitGTK's permission requests for the camera and the microphone on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "2", features = ["v2_40"] }

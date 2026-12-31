@@ -6378,6 +6378,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "videocalls",
+ "webkit2gtk",
 ]
 
 [[package]]
