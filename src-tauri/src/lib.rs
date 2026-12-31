@@ -41,8 +41,8 @@ pub fn run() {
         .setup(|app| {
             commands::setup(app)?;
             #[cfg(target_os = "linux")]
-            if let Some(window) = app.get_webview_window("main") {
-                allow_media_capture(&window);
+            if let Some(webview) = tauri::Manager::get_webview(app, "main") {
+                allow_media_capture(&webview);
             }
             Ok(())
         })
@@ -54,17 +54,19 @@ pub fn run() {
 /// requests of WebKitGTK, and an unanswered request is a refusal: every call would then fail with
 /// `NotAllowedError`. Only media requests are answered; everything else keeps the default.
 #[cfg(target_os = "linux")]
-fn allow_media_capture(window: &tauri::WebviewWindow) {
-    use webkit2gtk::prelude::*;
+fn allow_media_capture(webview: &tauri::Webview) {
+    use webkit2gtk::{glib::ObjectExt, PermissionRequestExt, WebViewExt};
 
-    let _ = window.with_webview(|webview| {
-        webview.inner().connect_permission_request(|_, request| {
-            if request.is::<webkit2gtk::UserMediaPermissionRequest>() {
-                request.allow();
-                true
-            } else {
-                false
-            }
-        });
+    let _ = webview.with_webview(|platform_webview| {
+        platform_webview
+            .inner()
+            .connect_permission_request(|_, request| {
+                let is_media = request.is::<webkit2gtk::UserMediaPermissionRequest>();
+                if is_media {
+                    request.allow();
+                }
+                // Handled by us only when allowed; anything else keeps the default answer.
+                is_media
+            });
     });
 }
